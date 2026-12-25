@@ -1,0 +1,28 @@
+# build output
+/bin/
+/out/
+*.exe
+
+# env (single root .env holds all secrets: Ubisoft creds, redis pass)
+.env
+.env.local
+
+# go
+*.test
+*.out
+
+# vendored ubi-go build artifact (the compiled binary)
+/ubi-go/ubi-go
+
+# python sidecar
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# editor
+.idea/
+.vscode/
+
+# ai stuff
+.claude/

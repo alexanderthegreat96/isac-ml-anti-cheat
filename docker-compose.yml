@@ -1,0 +1,124 @@
+# The scoring stack. One config file drives everything: the root .env
+# (copy .env.example to .env). Each service reads the keys it needs from it.
+#
+# The ONLY published port is the stats-processor's /analyze endpoint. Everything
+# else is a self-contained internal service, reachable only on the private
+# network:
+#
+#   stats-processor  PUBLIC: GET /analyze/{platform}/{username}  (+ batch, health)
+#   isac-ai-sidecar  internal: scikit-learn inference (v8 models); raw scoring on /predict
+#   ubi-go           internal: Ubisoft Connect proxy (vendored under ./ubi-go)
+#   redis            internal: cache for ubi-go
+#
+# ubi-go reads its config from a .env file (via envparser), not process env, so
+# the root .env is mounted into it at runtime; the stats-processor and the sidecar
+# take the same file through env_file. Redis shares REDIS_PASS from it too.
+
+name: isac-ml-anti-cheat
+
+services:
+  redis:
+    container_name: isac-redis
+    image: redis:7-alpine
+    command: [ "redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASS:-change-me}" ]
+    volumes:
+      - redis-data:/data
+    expose:
+      - "6379"
+    networks:
+      - isac-ac-network
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "redis-cli", "-a", "${REDIS_PASS:-change-me}", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  ubi-go:
+    container_name: isac-ubi-go
+    build:
+      context: ./ubi-go
+      dockerfile: ./Dockerfile
+    # ubi-go reads /app/ubi-go/.env; mount the stack's single root .env there.
+    volumes:
+      - ./.env:/app/ubi-go/.env:ro
+    # Internal only; the stats-processor reaches it by service name.
+    expose:
+      - "8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - isac-ac-network
+    restart: unless-stopped
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+
+  isac-ai-sidecar:
+    container_name: isac-ai-sidecar
+    build:
+      context: ./isac-ai-sidecar
+      dockerfile: ./Dockerfile
+    # Models are mounted read-only: retraining is a file copy plus a restart.
+    volumes:
+      - ./isac-ai:/models:ro
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/Bucharest
+      - ISAC_AI_MODEL_DIR=/models
+    # Only the Go services talk to it, so it stays on the internal network.
+    expose:
+      - "9877"
+    networks:
+      - isac-ac-network
+    restart: unless-stopped
+    healthcheck:
+      # /health is 503 until the pickles load, so dependents wait for a model
+      # that is actually ready rather than a port that is merely open.
+      test: [ "CMD", "python", "-c", "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://127.0.0.1:9877/health').status==200 else sys.exit(1)" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  stats-processor:
+    container_name: isac-stats-processor
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+    command: [ "stats-processor" ]
+    ports:
+      - "${PROCESSOR_EXTERNAL_PORT:-9875}:9875"
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/Bucharest
+      # Internal service topology (not user config, so not in .env).
+      - ISAC_AI_SERVICE_URL=http://isac-ai-sidecar:9877
+      - UBI_GO_URL=ubi-go
+    depends_on:
+      isac-ai-sidecar:
+        condition: service_healthy
+      ubi-go:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    networks:
+      - isac-ac-network
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:9875/health" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  isac-ac-network:
+    driver: bridge
+
+volumes:
+  redis-data:
