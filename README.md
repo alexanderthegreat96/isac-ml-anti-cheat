@@ -297,6 +297,13 @@ to wherever your redis actually is.
 
 ---
 
+## License
+
+MIT — see [LICENSE.md](LICENSE.md). The vendored [`ubi-go`](https://github.com/alexanderthegreat96/ubi-go)
+under `./ubi-go` is a separate project, also MIT licensed.
+
+---
+
 ## Disclaimer
 
 Provided for research and demonstration purposes only. Not affiliated with or
