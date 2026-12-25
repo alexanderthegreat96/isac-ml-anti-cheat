@@ -21,16 +21,16 @@ Everything else runs as an internal service on a private network.
 
 ## What's in the box
 
-| Service | Exposure | Role |
-|---|---|---|
+| Service             | Exposure   | Role                                                                              |
+| ------------------- | ---------- | --------------------------------------------------------------------------------- |
 | **stats-processor** | **public** | The `/analyze` API. Resolves a player via ubi-go, maps the stats and scores them. |
-| **isac-ai-sidecar** | internal | Loads the v8 scikit-learn models and scores (`/predict`). |
-| **ubi-go** | internal | Ubisoft Connect proxy. Vendored under `./ubi-go`, built from its own Dockerfile. |
-| **redis** | internal | Cache for ubi-go. |
+| **isac-ai-sidecar** | internal   | Loads the v8 scikit-learn models and scores (`/predict`).                         |
+| **ubi-go**          | internal   | Ubisoft Connect proxy. Vendored under `./ubi-go`, built from its own Dockerfile.  |
+| **redis**           | internal   | Cache for ubi-go.                                                                 |
 
 The models are joblib pickles only Python can load, so they live in the sidecar;
 the stats-processor calls it over HTTP. The models are produced by the
-[`isac-ml`](../isac-ml) training repo (`train/v8_neural_net_train.py`) and shipped
+[`isac-ml`](https://github.com/alexanderthegreat96/isac-ml) training repo (`train/v8_neural_net_train.py`) and shipped
 here under `isac-ai/`.
 
 ### ubi-go
@@ -94,7 +94,7 @@ Response:
     "isCheater": false,
     "shouldReview": false,
     "reviewPriority": null,
-    "stats":  { "...": "mapped Division 2 stats" },
+    "stats": { "...": "mapped Division 2 stats" },
     "combat": { "...": "per-hour summary" },
     "detection": { "...": "the detector verdict" }
   }
@@ -129,7 +129,7 @@ Response — one entry per username, in request order. Each carries its own
         "isCheater": false,
         "shouldReview": false,
         "reviewPriority": null,
-        "stats":  { "...": "mapped Division 2 stats" },
+        "stats": { "...": "mapped Division 2 stats" },
         "combat": { "...": "per-hour summary" },
         "detection": { "...": "the detector verdict" }
       }
@@ -208,19 +208,19 @@ curl "http://localhost:9875/analyze/uplay/SomePlayer"
 
 ### Make targets
 
-| Command | What it does |
-|---|---|
-| `make docker-build` | Build all images. |
-| `make up` | Start the stack in the background. |
-| `make down` | Stop and remove containers (keeps images/volumes). |
-| `make restart` | Restart the stack. |
-| `make logs` | Follow all service logs. |
-| `make logs-processor` / `logs-sidecar` / `logs-ubi` / `logs-redis` | Follow one service's logs. |
-| `make ps` | Show container status. |
-| `make console` | Shell into the stats-processor container. |
-| `make docker-scope` | Read-only list of what this project owns (containers/images/volumes). |
-| `make docker-clean` | `down` + remove the images this project built. |
-| `make docker-purge` | `docker-clean` + the redis-data volume (destructive). |
+| Command                                                            | What it does                                                          |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `make docker-build`                                                | Build all images.                                                     |
+| `make up`                                                          | Start the stack in the background.                                    |
+| `make down`                                                        | Stop and remove containers (keeps images/volumes).                    |
+| `make restart`                                                     | Restart the stack.                                                    |
+| `make logs`                                                        | Follow all service logs.                                              |
+| `make logs-processor` / `logs-sidecar` / `logs-ubi` / `logs-redis` | Follow one service's logs.                                            |
+| `make ps`                                                          | Show container status.                                                |
+| `make console`                                                     | Shell into the stats-processor container.                             |
+| `make docker-scope`                                                | Read-only list of what this project owns (containers/images/volumes). |
+| `make docker-clean`                                                | `down` + remove the images this project built.                        |
+| `make docker-purge`                                                | `docker-clean` + the redis-data volume (destructive).                 |
 
 For local (no-container) work: `make build`, `make run-processor`,
 `make sidecar-run`, plus `make fmt` / `vet` / `test` / `check`. Run `make help`
@@ -255,22 +255,22 @@ as shipped.
 
 ### You must set
 
-| Key | How to fill it |
-|---|---|
+| Key                | How to fill it                                                                                                                                                                                                                                           |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `UBISOFT_ACCOUNTS` | A JSON array (single line) of Ubisoft logins ubi-go signs in with: `[{"email":"a@x.com","password":"..."}, ...]`. Each account must own The Division 2 — the **free trial is enough**. Add several accounts for more throughput and rate-limit headroom. |
-| `REDIS_PASS` | Any strong password. The **same value is used three ways** — the redis container's own password, ubi-go, and the analyzer — so this one key keeps them in sync. |
+| `REDIS_PASS`       | Any strong password. The **same value is used three ways** — the redis container's own password, ubi-go, and the analyzer — so this one key keeps them in sync.                                                                                          |
 
 ### Usually left as-is
 
-| Key | Meaning |
-|---|---|
-| `PROCESSOR_PORT` | The public `/analyze` port (default `9875`). |
-| `CACHE_ANALYZE_DURATION` | TTL for a cached `/analyze` response, in seconds (default 6h). Callers can bypass a cached entry with `?fresh=1`. |
-| `DEVELOPMENT_MODE` | `true` makes the API verbose and returns real error bodies. Keep `false` in production. Does not change which endpoints exist. |
-| `UVICORN_WORKERS` | Worker processes in the ML sidecar; each loads its own copy of the model (throughput vs. memory). |
-| `MAX_HS_PER_HOUR`, `MIN_…`, `ANTI_CHEAT_MIN_TIME_PLAYED` | The mechanical pre-filter thresholds applied before the model. Defaults mirror production. |
-| `CHROMIUM_CMD` | Path to Chromium inside the ubi-go image — **do not change**, it matches the installed binary. |
-| `REDIS_HOST`, `REDIS_PORT`, `REDIS_GLOBAL_CACHE_KEY`, `CACHE_*` | In-stack redis connection, key prefix and ubi-go cache TTLs. Fine as default. |
+| Key                                                             | Meaning                                                                                                                        |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `PROCESSOR_PORT`                                                | The public `/analyze` port (default `9875`).                                                                                   |
+| `CACHE_ANALYZE_DURATION`                                        | TTL for a cached `/analyze` response, in seconds (default 6h). Callers can bypass a cached entry with `?fresh=1`.              |
+| `DEVELOPMENT_MODE`                                              | `true` makes the API verbose and returns real error bodies. Keep `false` in production. Does not change which endpoints exist. |
+| `UVICORN_WORKERS`                                               | Worker processes in the ML sidecar; each loads its own copy of the model (throughput vs. memory).                              |
+| `MAX_HS_PER_HOUR`, `MIN_…`, `ANTI_CHEAT_MIN_TIME_PLAYED`        | The mechanical pre-filter thresholds applied before the model. Defaults mirror production.                                     |
+| `CHROMIUM_CMD`                                                  | Path to Chromium inside the ubi-go image — **do not change**, it matches the installed binary.                                 |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_GLOBAL_CACHE_KEY`, `CACHE_*` | In-stack redis connection, key prefix and ubi-go cache TTLs. Fine as default.                                                  |
 
 Internal service URLs (`ISAC_AI_SERVICE_URL`, `UBI_GO_URL`) are fixed compose
 topology and live in `docker-compose.yml`, not `.env`. For a **bare-metal** run
