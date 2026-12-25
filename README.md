@@ -75,10 +75,28 @@ GET  /analyze/{platform}/{username}
 POST /analyze/{platform}/batch        # {"usernames": ["name1", "name2", ...]}
 ```
 
-`platform` is one of `uplay`, `psn`, `xbl`. Example:
+`platform` is one of `uplay` (PC), `psn` (PlayStation) or `xbl` (Xbox):
 
 ```bash
 curl "http://localhost:9875/analyze/uplay/SomePlayer"
+curl "http://localhost:9875/analyze/psn/SomePlayer"
+curl "http://localhost:9875/analyze/xbl/SomePlayer"
+```
+
+Xbox gamertags (and some PSN IDs) can contain **spaces** — URL-encode them in
+the path as `%20`:
+
+```bash
+# gamertag "My Gamer Tag"
+curl "http://localhost:9875/analyze/xbl/My%20Gamer%20Tag"
+```
+
+In a batch request the names go in the JSON body, so spaces need no encoding:
+
+```bash
+curl -X POST "http://localhost:9875/analyze/xbl/batch" \
+  -H 'Content-Type: application/json' \
+  -d '{"usernames": ["My Gamer Tag", "Another Tag"]}'
 ```
 
 Response:
