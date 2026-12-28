@@ -39,6 +39,10 @@ RUN apk add --no-cache ca-certificates tzdata wget \
 
 WORKDIR /app
 
+# API keys. A new volume mounted here inherits this ownership, which is what lets
+# the unprivileged user write to it.
+RUN mkdir data && chown isac:isac data
+
 COPY --from=build /out/stats-processor /usr/local/bin/
 
 USER isac

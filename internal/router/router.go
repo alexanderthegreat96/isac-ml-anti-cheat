@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/constants"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/httpx"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/logging"
+	"github.com/alexanderdth/isac-ml-anti-cheat/internal/ratelimit"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/statsprocessor"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/ubi"
 )
@@ -35,6 +38,7 @@ type checkItem struct {
 	Cached     bool                   `json:"cached"`
 	Error      string                 `json:"error,omitempty"`
 	Code       int                    `json:"code,omitempty"`
+	RetryAfter int                    `json:"retryAfter,omitempty"` // seconds, on a 429
 	Identifier string                 `json:"identifier,omitempty"`
 	Data       *statsprocessor.Result `json:"data,omitempty"`
 }
@@ -50,29 +54,38 @@ type cachedAnalysis struct {
 // deps bundles everything the analyze handlers need, so the per-request helpers
 // take one argument instead of a growing parameter list.
 type deps struct {
-	proc  *statsprocessor.Processor
-	ubi   *ubi.Client
-	cache *cache.Cache
-	ttl   int
-	log   *logging.Logger
+	proc    *statsprocessor.Processor
+	ubi     *ubi.Client
+	cache   *cache.Cache
+	ttl     int
+	limiter *ratelimit.Limiter
+	log     *logging.Logger
 }
 
 // NewProcessorAPI builds the engine for the stats-processor service: resolve a
 // player through Ubi-Go, map the stats and score them. Successful lookups are
-// cached in redis (when configured) for ttl seconds.
+// cached in redis (when configured) for ttl seconds. A nil keys validator
+// disables API key authentication, a nil limiter disables rate limiting, and a
+// maxBatch of zero or less allows batches of any size.
 func NewProcessorAPI(
 	proc *statsprocessor.Processor,
 	u *ubi.Client,
 	client *anticheat.Client,
 	redisCache *cache.Cache,
 	ttl int,
+	keys KeyValidator,
+	limiter *ratelimit.Limiter,
+	maxBatch int,
 	devMode bool,
 	log *logging.Logger,
 ) *gin.Engine {
-	d := &deps{proc: proc, ubi: u, cache: redisCache, ttl: ttl, log: log}
+	d := &deps{proc: proc, ubi: u, cache: redisCache, ttl: ttl, limiter: limiter, log: log}
 
 	r := gin.New()
 	r.Use(gin.Recovery())
+	if keys != nil {
+		r.Use(requireAPIKey(keys, log))
+	}
 
 	r.GET("/health", func(c *gin.Context) {
 		ctx := c.Request.Context()
@@ -102,8 +115,11 @@ func NewProcessorAPI(
 			return
 		}
 
-		item := d.checkOne(c.Request.Context(), username, platform, wantsFresh(c))
+		item := d.checkOne(c.Request.Context(), c.GetHeader(apiKeyHeader), username, platform, wantsFresh(c))
 		if !item.Status {
+			if item.RetryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(item.RetryAfter))
+			}
 			// Surface Ubi-Go's own status and message (e.g. an invalid username),
 			// unchanged by dev mode - these are upstream, caller-facing errors.
 			code := item.Code
@@ -149,8 +165,12 @@ func NewProcessorAPI(
 			httpx.Map(c, httpx.Fail(http.StatusBadRequest, "no usernames to check"), devMode)
 			return
 		}
+		if maxBatch > 0 && len(req.Usernames) > maxBatch {
+			httpx.Invalid(c, fmt.Sprintf("too many usernames: %d sent, at most %d per batch", len(req.Usernames), maxBatch), http.StatusBadRequest)
+			return
+		}
 
-		results := d.checkMany(c.Request.Context(), platform, req.Usernames, wantsFresh(c))
+		results := d.checkMany(c.Request.Context(), c.GetHeader(apiKeyHeader), platform, req.Usernames, wantsFresh(c))
 		httpx.Valid(c, gin.H{"status": true, "data": results}, http.StatusOK)
 	})
 
@@ -180,8 +200,9 @@ func cacheKey(platform, username string) string {
 // checkOne resolves a single player through Ubi-Go and scores the stats,
 // serving a cached response when one exists and caching a fresh, scored one.
 // With fresh set, the cache read is skipped (a live lookup is forced), but the
-// result still refreshes the cache.
-func (d *deps) checkOne(ctx context.Context, username, platform string, fresh bool) checkItem {
+// result still refreshes the cache. client is the caller's API key; only live
+// lookups count towards its rate limit.
+func (d *deps) checkOne(ctx context.Context, client, username, platform string, fresh bool) checkItem {
 	item := checkItem{Username: username, Platform: platform}
 	key := cacheKey(platform, username)
 
@@ -197,6 +218,15 @@ func (d *deps) checkOne(ctx context.Context, username, platform string, fresh bo
 				item.Cached = true
 				return item
 			}
+		}
+	}
+
+	if d.limiter != nil {
+		if wait := d.limiter.Take(client); wait > 0 {
+			item.RetryAfter = int(math.Ceil(wait.Seconds()))
+			item.Error = fmt.Sprintf("Rate limit exceeded; retry in %d seconds", item.RetryAfter)
+			item.Code = http.StatusTooManyRequests
+			return item
 		}
 	}
 
@@ -256,7 +286,7 @@ func (d *deps) store(ctx context.Context, key string, item checkItem) {
 
 // checkMany runs checkOne across a batch with bounded concurrency, preserving
 // input order.
-func (d *deps) checkMany(ctx context.Context, platform string, usernames []string, fresh bool) []checkItem {
+func (d *deps) checkMany(ctx context.Context, client, platform string, usernames []string, fresh bool) []checkItem {
 	results := make([]checkItem, len(usernames))
 	sem := make(chan struct{}, batchConcurrency)
 	var wg sync.WaitGroup
@@ -267,7 +297,7 @@ func (d *deps) checkMany(ctx context.Context, platform string, usernames []strin
 		go func(i int, username string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = d.checkOne(ctx, username, platform, fresh)
+			results[i] = d.checkOne(ctx, client, username, platform, fresh)
 		}(i, username)
 	}
 

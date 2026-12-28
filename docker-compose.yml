@@ -5,7 +5,8 @@
 # else is a self-contained internal service, reachable only on the private
 # network:
 #
-#   stats-processor  PUBLIC: GET /analyze/{platform}/{username}  (+ batch, health)
+#   stats-processor  PUBLIC: GET /analyze/{platform}/{username}  (+ batch, health);
+#                    needs an API key, see "make api-key"
 #   isac-ai-sidecar  internal: scikit-learn inference (v8 models); raw scoring on /predict
 #   ubi-go           internal: Ubisoft Connect proxy (vendored under ./ubi-go)
 #   redis            internal: cache for ubi-go
@@ -94,6 +95,8 @@ services:
       - "${PROCESSOR_EXTERNAL_PORT:-9875}:9875"
     env_file:
       - .env
+    volumes:
+      - api-keys:/app/data
     environment:
       - TZ=Europe/Bucharest
       # Internal service topology (not user config, so not in .env).
@@ -122,3 +125,4 @@ networks:
 
 volumes:
   redis-data:
+  api-keys:

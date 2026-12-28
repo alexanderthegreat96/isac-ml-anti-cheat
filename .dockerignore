@@ -1,0 +1,9 @@
+.git
+.claude
+.env
+data
+bin
+coverage.*
+ubi-go
+isac-ai
+isac-ai-sidecar

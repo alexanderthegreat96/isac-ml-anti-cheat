@@ -194,6 +194,16 @@ func (c *Config) RedisGlobalCacheKey() string {
 // AnalyzeCacheTTL is how long a cached /analyze response lives, in seconds.
 func (c *Config) AnalyzeCacheTTL() int { return c.int("CACHE_ANALYZE_DURATION", 3600) }
 
+// -- rate limiting ----------------------------------------------------------
+//
+// Limits are in live (uncached) player lookups per minute; 0 disables one.
+
+func (c *Config) RateLimitPerKey() int { return c.int("RATE_LIMIT_PER_KEY", 60) }
+func (c *Config) RateLimitGlobal() int { return c.int("RATE_LIMIT_GLOBAL", 120) }
+
+// MaxBatchSize is the most usernames one batch request may carry; 0 means any.
+func (c *Config) MaxBatchSize() int { return c.int("MAX_BATCH_SIZE", 50) }
+
 // -- anti-cheat thresholds --------------------------------------------------
 
 func (c *Config) MaxHsPerHour() int       { return c.int("MAX_HS_PER_HOUR", 803) }

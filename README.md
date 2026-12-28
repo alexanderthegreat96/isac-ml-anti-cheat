@@ -40,7 +40,9 @@ battle-tested service that owns the Ubisoft Connect session. A copy of it lives
 under `./ubi-go` and is built by compose from its own Dockerfile — we run it as
 an internal sidecar, we do not modify its logic. It reads its configuration from
 the stack's single root `.env`, which compose mounts into it, and it caches in
-the bundled `redis`.
+the bundled `redis`. The copy is at upstream commit `ff03cfd`, just before ubi-go
+got its own API keys: it is only reachable on the private network, so it does not
+need them.
 
 ---
 
@@ -75,12 +77,50 @@ GET  /analyze/{platform}/{username}
 POST /analyze/{platform}/batch        # {"usernames": ["name1", "name2", ...]}
 ```
 
+### Authentication
+
+Every endpoint except `/health` needs an API key in the `X-Api-Key` header. A
+missing or unknown key gets a `401`. Manage keys with make:
+
+```bash
+make api-key add NAME=my-bot      # create a key and print it
+make api-key list                 # show every key
+make api-key remove NAME=my-bot   # delete a key
+```
+
+Changes apply immediately, without a restart, and the commands also work while
+the stack is down. Keys live in the `api-keys` Docker volume, which
+`make docker-purge` keeps (`docker compose down --volumes` does not). They are
+stored in plain text, so `list` can show them again.
+
+For a bare-metal `make run-processor`, append `LOCAL=1`; those keys go in
+`./data/api-keys.json` (gitignored). `DEVELOPMENT_MODE=true` turns authentication
+and rate limiting off.
+
+### Rate limits
+
+Live lookups are limited to protect the Ubisoft accounts: by default 60 players
+per minute for each key and 120 for all keys together. An idle key can use its
+whole minute at once, then earns lookups back steadily.
+
+- Each username in a batch counts as one lookup. A batch takes up to 50.
+- Cached answers are free. `?fresh=1` always counts.
+- Over the limit, a single lookup gets a `429` with a `Retry-After` header. A batch
+  still answers `200`; the players over the limit carry `"code": 429` and a
+  `retryAfter` in seconds.
+
+Counters are in memory and reset when the stats-processor restarts.
+
+### Endpoints
+
+The examples below assume the key is in `$API_KEY`.
+
 `platform` is one of `uplay` (PC), `psn` (PlayStation) or `xbl` (Xbox):
 
 ```bash
-curl "http://localhost:9875/analyze/uplay/SomePlayer"
-curl "http://localhost:9875/analyze/psn/SomePlayer"
-curl "http://localhost:9875/analyze/xbl/SomePlayer"
+curl -H "X-Api-Key: $API_KEY" "http://localhost:9875/analyze/uplay/SomePlayer"
+curl -H "X-Api-Key: $API_KEY" "http://localhost:9875/analyze/psn/SomePlayer"
+curl -H "X-Api-Key: $API_KEY" "http://localhost:9875/analyze/xbl/SomePlayer"
 ```
 
 Xbox gamertags (and some PSN IDs) can contain **spaces** — URL-encode them in
@@ -88,13 +128,14 @@ the path as `%20`:
 
 ```bash
 # gamertag "My Gamer Tag"
-curl "http://localhost:9875/analyze/xbl/My%20Gamer%20Tag"
+curl -H "X-Api-Key: $API_KEY" "http://localhost:9875/analyze/xbl/My%20Gamer%20Tag"
 ```
 
 In a batch request the names go in the JSON body, so spaces need no encoding:
 
 ```bash
 curl -X POST "http://localhost:9875/analyze/xbl/batch" \
+  -H "X-Api-Key: $API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"usernames": ["My Gamer Tag", "Another Tag"]}'
 ```
@@ -124,6 +165,7 @@ username, in order; a failure on one does not fail the batch.
 
 ```bash
 curl -X POST "http://localhost:9875/analyze/uplay/batch" \
+  -H "X-Api-Key: $API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"usernames": ["SomePlayer", "AnotherPlayer", "ghost_who_does_not_exist"]}'
 ```
@@ -170,12 +212,14 @@ A cache hit skips Ubi-Go and the sidecar entirely and the response carries
 `"cached": true`. Errors and unscored results are never cached. If redis is
 unreachable the service just scores fresh every time.
 
-Add **`?fresh=1`** to force a live lookup, bypassing the cache read; the fresh
+Add **`?fresh=1`** to force a live lookup, bypassing the `/analyze` cache read
+(ubi-go may still answer from its own stats cache, up to 6h old); the fresh
 result still refreshes the cache. Works on both endpoints:
 
 ```bash
-curl "http://localhost:9875/analyze/uplay/SomePlayer?fresh=1"
+curl -H "X-Api-Key: $API_KEY" "http://localhost:9875/analyze/uplay/SomePlayer?fresh=1"
 curl -X POST "http://localhost:9875/analyze/uplay/batch?fresh=1" \
+  -H "X-Api-Key: $API_KEY" \
   -H 'Content-Type: application/json' -d '{"usernames":["a","b"]}'
 ```
 
@@ -212,6 +256,7 @@ The project ships a `Makefile`, so the usual flow is:
 ```bash
 cp .env.example .env        # then fill in UBISOFT_ACCOUNTS and REDIS_PASS
 make docker-build && make up   # build the images, start the stack
+make api-key add NAME=my-bot   # create an API key and print it
 make logs                      # follow the console output
 ```
 
@@ -221,7 +266,7 @@ the sidecar read it via `env_file`, ubi-go gets it mounted, and redis takes its
 password from it. The only published port is the stats-processor:
 
 ```bash
-curl "http://localhost:9875/analyze/uplay/SomePlayer"
+curl -H "X-Api-Key: $API_KEY" "http://localhost:9875/analyze/uplay/SomePlayer"
 ```
 
 ### Make targets
@@ -238,7 +283,8 @@ curl "http://localhost:9875/analyze/uplay/SomePlayer"
 | `make console`                                                     | Shell into the stats-processor container.                             |
 | `make docker-scope`                                                | Read-only list of what this project owns (containers/images/volumes). |
 | `make docker-clean`                                                | `down` + remove the images this project built.                        |
-| `make docker-purge`                                                | `docker-clean` + the redis-data volume (destructive).                 |
+| `make docker-purge`                                                | `docker-clean` + the redis-data volume (destructive; keeps API keys). |
+| `make api-key add` / `remove` / `list`                             | Manage API keys; `add` and `remove` take `NAME=my-bot`.               |
 
 For local (no-container) work: `make build`, `make run-processor`,
 `make sidecar-run`, plus `make fmt` / `vet` / `test` / `check`. Run `make help`
@@ -284,7 +330,9 @@ as shipped.
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `PROCESSOR_PORT`                                                | The public `/analyze` port (default `9875`).                                                                                   |
 | `CACHE_ANALYZE_DURATION`                                        | TTL for a cached `/analyze` response, in seconds (default 6h). Callers can bypass a cached entry with `?fresh=1`.              |
-| `DEVELOPMENT_MODE`                                              | `true` makes the API verbose and returns real error bodies. Keep `false` in production. Does not change which endpoints exist. |
+| `DEVELOPMENT_MODE`                                              | `true` **turns off API key authentication and rate limiting** and returns real error bodies. Keep `false` in production.         |
+| `RATE_LIMIT_PER_KEY`, `RATE_LIMIT_GLOBAL`                       | Live player lookups per minute, per API key and in total (default 60 / 120). `0` disables a limit.                             |
+| `MAX_BATCH_SIZE`                                                | The most usernames one batch request may carry (default 50, `0` = no cap).                                                     |
 | `UVICORN_WORKERS`                                               | Worker processes in the ML sidecar; each loads its own copy of the model (throughput vs. memory).                              |
 | `MAX_HS_PER_HOUR`, `MIN_…`, `ANTI_CHEAT_MIN_TIME_PLAYED`        | The mechanical pre-filter thresholds applied before the model. Defaults mirror production.                                     |
 | `CHROMIUM_CMD`                                                  | Path to Chromium inside the ubi-go image — **do not change**, it matches the installed binary.                                 |

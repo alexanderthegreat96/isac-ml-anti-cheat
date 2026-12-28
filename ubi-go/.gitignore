@@ -1,0 +1,19 @@
+ubi-go
+.env
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+*.swp
+*.log
+.DS_Store
+Thumbs.db
+vendor/
+*.bak
+*.tmp
+.claude/
+
+# credentials and saved sessions
+proxy.txt
+/caching/*
+!/caching/.gitkeep

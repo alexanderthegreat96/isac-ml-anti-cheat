@@ -13,7 +13,7 @@ PY              ?= python
 VERSION         ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS         := -s -w -X main.version=$(VERSION)
 
-.PHONY: help build run-processor sidecar-run \
+.PHONY: help build run-processor sidecar-run api-key \
         tidy fmt vet test test-cover check clean \
         docker-build up down restart docker-scope docker-clean docker-purge \
         logs logs-processor logs-sidecar logs-ubi logs-redis ps console
@@ -24,6 +24,11 @@ help:
 	@echo "  make build           - Build the stats-processor binary into $(BIN_DIR)/"
 	@echo "  make run-processor   - Run stats-processor from source (needs sidecar + ubi-go)"
 	@echo "  make sidecar-run     - Run the Python inference sidecar on 127.0.0.1:9877"
+	@echo ""
+	@echo "API keys (for the Docker stack; append LOCAL=1 for make run-processor):"
+	@echo "  make api-key add NAME=my-bot     - Create a key and print it"
+	@echo "  make api-key remove NAME=my-bot  - Delete a key"
+	@echo "  make api-key list                - Show every key"
 	@echo ""
 	@echo "  make fmt             - gofmt every package"
 	@echo "  make vet             - go vet every package"
@@ -40,7 +45,7 @@ help:
 	@echo "  make restart         - Restart the stack"
 	@echo "  make docker-scope    - List what belongs to this project (safe, read-only)"
 	@echo "  make docker-clean    - down + remove images this project built"
-	@echo "  make docker-purge    - docker-clean + the redis-data volume (destructive)"
+	@echo "  make docker-purge    - docker-clean + the redis-data volume (keeps API keys)"
 	@echo "  make logs            - Follow all service logs"
 	@echo "  make logs-processor  - Follow the public stats-processor logs"
 	@echo "  make ps              - Show container status"
@@ -58,6 +63,34 @@ run-processor:
 
 sidecar-run:
 	cd isac-ai-sidecar && ISAC_AI_MODEL_DIR=../isac-ai $(PY) -m uvicorn app:app --host 127.0.0.1 --port 9877
+
+# make api-key add NAME=my-bot | make api-key remove NAME=my-bot | make api-key list
+# Works on the Docker stack's keys, or on ./data (used by run-processor) with LOCAL=1.
+ifeq ($(firstword $(MAKECMDGOALS)),api-key)
+API_KEY_ACTION := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
+# Only from the command line: some systems set NAME in the environment.
+API_KEY_NAME   := $(if $(filter command,$(firstword $(origin NAME))),$(NAME))
+ifeq ($(filter add remove list,$(API_KEY_ACTION)),)
+$(error usage: make api-key add NAME=my-bot | make api-key remove NAME=my-bot | make api-key list)
+endif
+ifneq ($(words $(API_KEY_ACTION)),1)
+$(error give one action and pass the name as NAME=my-bot)
+endif
+ifneq ($(API_KEY_ACTION),list)
+ifeq ($(strip $(API_KEY_NAME)),)
+$(error which key? make api-key $(API_KEY_ACTION) NAME=my-bot)
+endif
+endif
+# The action is an argument, not a target of its own.
+.PHONY: $(API_KEY_ACTION)
+$(API_KEY_ACTION):
+	@:
+endif
+
+# "run --rm" instead of "exec", so it also works while the stack is down.
+api-key:
+	@$(if $(LOCAL),$(GO) run ./cmd/stats-processor,docker compose run --rm --no-deps stats-processor stats-processor) \
+		api-key $(API_KEY_ACTION) $(if $(filter add remove,$(API_KEY_ACTION)),"$(API_KEY_NAME)")
 
 tidy:
 	$(GO) mod tidy
@@ -112,9 +145,11 @@ docker-scope:
 docker-clean:
 	docker compose down --rmi local --remove-orphans
 
-# As docker-clean, plus the redis-data volume. This DELETES ubi-go's cache.
-docker-purge:
-	docker compose down --rmi local --remove-orphans --volumes
+# As docker-clean, plus the redis-data volume. This DELETES the cached responses
+# and the saved Ubisoft session. The volume is named instead of using
+# "down --volumes", which would delete the API keys too.
+docker-purge: docker-clean
+	-docker volume rm $(COMPOSE_PROJECT)_redis-data
 
 logs:
 	docker compose logs -f --tail=100

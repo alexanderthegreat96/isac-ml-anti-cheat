@@ -7,13 +7,16 @@ package main
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/anticheat"
+	"github.com/alexanderdth/isac-ml-anti-cheat/internal/apikeys"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/cache"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/config"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/logging"
+	"github.com/alexanderdth/isac-ml-anti-cheat/internal/ratelimit"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/router"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/statsprocessor"
 	"github.com/alexanderdth/isac-ml-anti-cheat/internal/ubi"
@@ -22,6 +25,13 @@ import (
 var version = "dev"
 
 func main() {
+	keyStore := apikeys.NewStore(apikeys.DefaultPath)
+
+	// Key management needs neither .env nor the other services.
+	if len(os.Args) > 1 && os.Args[1] == "api-key" {
+		os.Exit(apikeys.RunCLI(os.Args[2:], keyStore, os.Stdout, os.Stderr))
+	}
+
 	env, _ := config.Load()
 	cfg := config.AppConfig(env)
 
@@ -47,7 +57,15 @@ func main() {
 		log.Info("analyze cache enabled (ttl=%ds)", cfg.AnalyzeCacheTTL())
 	}
 
-	handler := router.NewProcessorAPI(proc, ubiClient, client, redisCache, cfg.AnalyzeCacheTTL(), cfg.IsDebug(), log)
+	var keys router.KeyValidator = keyStore
+	limiter := ratelimit.New(cfg.RateLimitPerKey(), cfg.RateLimitGlobal())
+	if cfg.IsDebug() {
+		log.Warning("DEVELOPMENT_MODE is true, API key authentication and rate limiting are disabled")
+		keys = nil
+		limiter = nil
+	}
+
+	handler := router.NewProcessorAPI(proc, ubiClient, client, redisCache, cfg.AnalyzeCacheTTL(), keys, limiter, cfg.MaxBatchSize(), cfg.IsDebug(), log)
 
 	addr := fmt.Sprintf("%s:%d", cfg.APIHost(), cfg.ProcessorPort())
 	log.Info(

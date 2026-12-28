@@ -7,6 +7,9 @@
 .env
 .env.local
 
+# API keys (local runs; the Docker stack keeps them in a volume)
+/data/
+
 # go
 *.test
 *.out
